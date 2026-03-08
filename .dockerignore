@@ -1,0 +1,23 @@
+# Development artifacts
+node_modules
+*/node_modules
+**/.DS_Store
+
+# Build outputs (Docker builds fresh)
+build
+client/dist
+server/dist
+
+# Dev/local config
+server/.env
+.env.local
+*.local
+
+# Logs and data
+*.log
+server/backups
+server/data
+
+# Editor
+.vscode
+*.swp

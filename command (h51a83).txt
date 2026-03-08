@@ -1,0 +1,1 @@
+cd /c/Users/JAPHIRI/Documents/FCP && node build.js 2>&1

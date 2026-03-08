@@ -1,0 +1,751 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// ==================== USERS & AUTH ====================
+
+model User {
+  id           String   @id @default(uuid())
+  username     String   @unique
+  passwordHash String   @map("password_hash")
+  fullName     String   @map("full_name")
+  role         String   // ADMIN, PHARMACIST, OTC_CASHIER, MANAGER
+  branchId     String   @map("branch_id")
+  isActive     Boolean  @default(true) @map("is_active")
+  createdAt    DateTime @default(now()) @map("created_at")
+  updatedAt    DateTime @updatedAt @map("updated_at")
+
+  branch             Branch              @relation(fields: [branchId], references: [id])
+  sales              Sale[]
+  dispenseOrders     DispenseOrder[]
+  stockMovements     StockMovement[]
+  auditLogs          AuditLog[]
+  stockTakeSessions  StockTakeSession[]  @relation("InitiatedBy")
+  stockTakeCounts    StockTakeCount[]
+  daySessionsOpened  DaySession[]        @relation("DayOpenedBy")
+  daySessionsClosed  DaySession[]        @relation("DayClosedBy")
+  shiftsStarted      ShiftSession[]      @relation("ShiftUser")
+  purchaseReceipts   PurchaseReceipt[]
+  purchaseOrders     PurchaseOrder[]
+
+  @@index([username])
+  @@index([branchId, role])
+  @@map("users")
+}
+
+// ==================== BRANCHES ====================
+
+model Branch {
+  id           String  @id @default(uuid())
+  name         String
+  city         String  @default("")
+  address      String  @default("")
+  phone        String  @default("")
+  defaultFloat Decimal @default(0) @map("default_float") @db.Decimal(12, 2)
+  isActive     Boolean @default(true) @map("is_active")
+  createdAt    DateTime @default(now()) @map("created_at")
+
+  users             User[]
+  productBatches    ProductBatch[]
+  branchPrices      BranchPrice[]
+  sales             Sale[]
+  dispenseOrders    DispenseOrder[]
+  stockMovements    StockMovement[]
+  stockTakeSessions StockTakeSession[]
+  transfers         Transfer[]          @relation("TransferFrom")
+  transfersIn       Transfer[]          @relation("TransferTo")
+  reorderRules      ReorderRule[]
+  daySessions       DaySession[]
+  dailySnapshots    DailySalesSnapshot[]
+  productVelocity   ProductVelocity[]
+  smartReorderAlerts SmartReorderAlert[]
+  purchaseOrders    PurchaseOrder[]
+
+  @@map("branches")
+}
+
+// ==================== PRODUCTS & CATEGORIES ====================
+
+model Category {
+  id       String     @id @default(uuid())
+  name     String     @unique
+  parentId String?    @map("parent_id")
+  parent   Category?  @relation("CategoryChildren", fields: [parentId], references: [id])
+  children Category[] @relation("CategoryChildren")
+  products Product[]
+
+  @@map("categories")
+}
+
+model Product {
+  id                   String   @id @default(uuid())
+  sku                  String   @unique
+  barcode              String?  @unique
+  name                 String
+  genericName          String?  @map("generic_name")
+  categoryId           String?  @map("category_id")
+  otcVisible           Boolean  @default(true) @map("otc_visible")
+  isRestricted         Boolean  @default(false) @map("is_restricted")
+  requiresPrescription Boolean  @default(false) @map("requires_prescription")
+  unit                 String   @default("pcs")
+  costPrice            Decimal  @default(0) @map("cost_price") @db.Decimal(12, 2)
+  markupPercent        Decimal  @default(0) @map("markup_percent") @db.Decimal(6, 2)
+  defaultSellPrice     Decimal  @default(0) @map("default_sell_price") @db.Decimal(12, 2)
+  taxRate              Decimal? @map("tax_rate") @db.Decimal(5, 4)
+  expiryAlertDays      Int?     @map("expiry_alert_days")
+  isActive             Boolean  @default(true) @map("is_active")
+  createdAt            DateTime @default(now()) @map("created_at")
+  updatedAt            DateTime @updatedAt @map("updated_at")
+
+  category        Category?        @relation(fields: [categoryId], references: [id])
+  batches         ProductBatch[]
+  branchPrices    BranchPrice[]
+  saleItems       SaleItem[]
+  dispenseItems   DispenseItem[]
+  stockMovements  StockMovement[]
+  reorderRules    ReorderRule[]
+  stockTakeCounts StockTakeCount[]
+  velocity        ProductVelocity[]
+  forecasts       ProductForecast[]
+  smartAlerts     SmartReorderAlert[]
+
+  @@index([name])
+  @@index([barcode])
+  @@index([sku])
+  @@index([categoryId])
+  @@index([isActive, otcVisible])
+  @@map("products")
+}
+
+model BranchPrice {
+  id        String   @id @default(uuid())
+  productId String   @map("product_id")
+  branchId  String   @map("branch_id")
+  sellPrice Decimal  @map("sell_price") @db.Decimal(12, 2)
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  product Product @relation(fields: [productId], references: [id])
+  branch  Branch  @relation(fields: [branchId], references: [id])
+
+  @@unique([productId, branchId])
+  @@map("branch_prices")
+}
+
+model ProductBatch {
+  id         String    @id @default(uuid())
+  productId  String    @map("product_id")
+  branchId   String    @map("branch_id")
+  batchNo    String    @map("batch_no")
+  expiryDate DateTime? @map("expiry_date")
+  qtyOnHand  Int       @default(0) @map("qty_on_hand")
+  costPrice  Decimal   @default(0) @map("cost_price") @db.Decimal(12, 2)
+  receivedAt DateTime  @default(now()) @map("received_at")
+  supplierId String?   @map("supplier_id")
+
+  product        Product         @relation(fields: [productId], references: [id])
+  branch         Branch          @relation(fields: [branchId], references: [id])
+  supplier       Supplier?       @relation(fields: [supplierId], references: [id])
+  saleItems      SaleItem[]
+  stockMovements StockMovement[]
+
+  @@index([productId, branchId])
+  @@index([expiryDate])
+  @@index([branchId, qtyOnHand])
+  @@map("product_batches")
+}
+
+// ==================== CUSTOMERS ====================
+
+model Customer {
+  id             String   @id @default(uuid())
+  name           String
+  phone          String?  @unique
+  email          String?
+  nationalId     String?  @map("national_id") @unique
+  dateOfBirth    DateTime? @map("date_of_birth")
+  address        String?
+  loyaltyPoints  Int      @default(0) @map("loyalty_points")
+  creditLimit    Decimal  @default(0) @map("credit_limit") @db.Decimal(12, 2)
+  outstandingBalance Decimal @default(0) @map("outstanding_balance") @db.Decimal(12, 2)
+  notes          String?
+  isActive       Boolean  @default(true) @map("is_active")
+  createdAt      DateTime @default(now()) @map("created_at")
+  updatedAt      DateTime @updatedAt @map("updated_at")
+
+  sales Sale[]
+
+  @@index([phone])
+  @@index([name])
+  @@map("customers")
+}
+
+// ==================== SUPPLIERS ====================
+
+model Supplier {
+  id        String   @id @default(uuid())
+  name      String
+  contact   String   @default("")
+  phone     String   @default("")
+  email     String   @default("")
+  address   String   @default("")
+  leadDays  Int      @default(7) @map("lead_days")
+  isActive  Boolean  @default(true) @map("is_active")
+  createdAt DateTime @default(now()) @map("created_at")
+
+  batches          ProductBatch[]
+  purchaseReceipts PurchaseReceipt[]
+  purchaseOrders   PurchaseOrder[]
+  smartAlerts      SmartReorderAlert[]
+
+  @@map("suppliers")
+}
+
+// ==================== PURCHASE ORDERS ====================
+
+model PurchaseOrder {
+  id          String    @id @default(uuid())
+  orderNo     String    @unique @map("order_no")
+  supplierId  String    @map("supplier_id")
+  branchId    String    @map("branch_id")
+  status      String    @default("DRAFT") // DRAFT, SENT, PARTIAL, RECEIVED, CANCELLED
+  totalCost   Decimal   @default(0) @map("total_cost") @db.Decimal(12, 2)
+  requestedBy String    @map("requested_by")
+  approvedBy  String?   @map("approved_by")
+  approvedAt  DateTime? @map("approved_at")
+  expectedAt  DateTime? @map("expected_at")
+  notes       String?
+  createdAt   DateTime  @default(now()) @map("created_at")
+  updatedAt   DateTime  @updatedAt @map("updated_at")
+
+  supplier Supplier          @relation(fields: [supplierId], references: [id])
+  branch   Branch            @relation(fields: [branchId], references: [id])
+  requester User             @relation(fields: [requestedBy], references: [id])
+  items    PurchaseOrderItem[]
+  receipts PurchaseReceipt[]
+
+  @@index([branchId, status])
+  @@map("purchase_orders")
+}
+
+model PurchaseOrderItem {
+  id              String   @id @default(uuid())
+  orderId         String   @map("order_id")
+  productId       String   @map("product_id")
+  qtyOrdered      Int      @map("qty_ordered")
+  qtyReceived     Int      @default(0) @map("qty_received")
+  unitCost        Decimal  @map("unit_cost") @db.Decimal(12, 2)
+
+  order PurchaseOrder @relation(fields: [orderId], references: [id])
+
+  @@map("purchase_order_items")
+}
+
+// ==================== SALES ====================
+
+model Sale {
+  id              String    @id @default(uuid())
+  saleNumber      String    @unique @map("sale_number")
+  branchId        String    @map("branch_id")
+  cashierId       String    @map("cashier_id")
+  customerId      String?   @map("customer_id")
+  dispenseOrderId String?   @map("dispense_order_id")
+  customerName    String?   @map("customer_name")
+  subtotal        Decimal   @default(0) @db.Decimal(12, 2)
+  taxAmount       Decimal   @default(0) @map("tax_amount") @db.Decimal(12, 2)
+  discountTotal   Decimal   @default(0) @map("discount_total") @db.Decimal(12, 2)
+  total           Decimal   @default(0) @db.Decimal(12, 2)
+  costOfGoods     Decimal   @default(0) @map("cost_of_goods") @db.Decimal(12, 2)
+  grossProfit     Decimal   @default(0) @map("gross_profit") @db.Decimal(12, 2)
+  paymentMethod   String    @default("CASH") @map("payment_method")
+  paymentDetails  Json?     @map("payment_details")
+  paymentStatus   String    @default("PAID") @map("payment_status")
+  authorizedBy    String?   @map("authorized_by")
+  authorizedAt    DateTime? @map("authorized_at")
+  schemeAmount    Decimal   @default(0) @map("scheme_amount") @db.Decimal(12, 2)
+  status          String    @default("COMPLETED")
+  createdAt       DateTime  @default(now()) @map("created_at")
+
+  branch        Branch         @relation(fields: [branchId], references: [id])
+  cashier       User           @relation(fields: [cashierId], references: [id])
+  customer      Customer?      @relation(fields: [customerId], references: [id])
+  dispenseOrder DispenseOrder? @relation(fields: [dispenseOrderId], references: [id])
+  items         SaleItem[]
+  returns       SaleReturn[]
+
+  @@index([branchId, createdAt])
+  @@index([cashierId])
+  @@index([customerId])
+  @@index([saleNumber])
+  @@index([branchId, status, createdAt])
+  @@map("sales")
+}
+
+model SaleItem {
+  id             String  @id @default(uuid())
+  saleId         String  @map("sale_id")
+  productId      String  @map("product_id")
+  batchId        String? @map("batch_id")
+  qty            Int
+  sellPrice      Decimal @map("sell_price") @db.Decimal(12, 2)
+  costPrice      Decimal @default(0) @map("cost_price") @db.Decimal(12, 2)
+  discount       Decimal @default(0) @db.Decimal(12, 2)
+  taxRate        Decimal @default(0) @map("tax_rate") @db.Decimal(5, 4)
+  lineTotal      Decimal @map("line_total") @db.Decimal(12, 2)
+  isFromDispense Boolean @default(false) @map("is_from_dispense")
+
+  sale    Sale          @relation(fields: [saleId], references: [id])
+  product Product       @relation(fields: [productId], references: [id])
+  batch   ProductBatch? @relation(fields: [batchId], references: [id])
+
+  @@index([saleId])
+  @@index([productId])
+  @@map("sale_items")
+}
+
+// ==================== DISPENSE ORDERS ====================
+
+model DispenseOrder {
+  id             String   @id @default(uuid())
+  orderNumber    String   @unique @map("order_number")
+  branchId       String   @map("branch_id")
+  pharmacistId   String   @map("pharmacist_id")
+  patientName    String   @map("patient_name")
+  patientPhone   String?  @map("patient_phone")
+  patientAge     Int?     @map("patient_age")
+  patientId      String?  @map("patient_id")
+  prescriberName String?  @map("prescriber_name")
+  schemeName     String?  @map("scheme_name")
+  schemeMemberNo String?  @map("scheme_member_no")
+  prescriptionRef String? @map("prescription_ref")
+  notes          String?
+  status         String   @default("DRAFT")
+  createdAt      DateTime @default(now()) @map("created_at")
+  updatedAt      DateTime @updatedAt @map("updated_at")
+
+  branch     Branch         @relation(fields: [branchId], references: [id])
+  pharmacist User           @relation(fields: [pharmacistId], references: [id])
+  items      DispenseItem[]
+  sales      Sale[]
+
+  @@index([branchId, status])
+  @@index([patientName])
+  @@map("dispense_orders")
+}
+
+model DispenseItem {
+  id                 String  @id @default(uuid())
+  dispenseOrderId    String  @map("dispense_order_id")
+  productId          String  @map("product_id")
+  qtyRequested       Int     @map("qty_requested")
+  qtyFulfilled       Int     @default(0) @map("qty_fulfilled")
+  dosageInstructions String? @map("dosage_instructions")
+  lockedPrice        Decimal @map("locked_price") @db.Decimal(12, 2)
+  schemePrice        Decimal @default(0) @map("scheme_price") @db.Decimal(12, 2)
+
+  dispenseOrder DispenseOrder @relation(fields: [dispenseOrderId], references: [id])
+  product       Product       @relation(fields: [productId], references: [id])
+
+  @@map("dispense_items")
+}
+
+// ==================== SALE RETURNS ====================
+
+model SaleReturn {
+  id             String   @id @default(uuid())
+  returnNumber   String   @unique @map("return_number")
+  originalSaleId String   @map("original_sale_id")
+  branchId       String   @map("branch_id")
+  processedBy    String   @map("processed_by")
+  reason         String
+  totalRefunded  Decimal  @default(0) @map("total_refunded") @db.Decimal(12, 2)
+  createdAt      DateTime @default(now()) @map("created_at")
+
+  originalSale Sale             @relation(fields: [originalSaleId], references: [id])
+  items        SaleReturnItem[]
+
+  @@index([originalSaleId])
+  @@map("sale_returns")
+}
+
+model SaleReturnItem {
+  id           String  @id @default(uuid())
+  returnId     String  @map("return_id")
+  saleItemId   String  @map("sale_item_id")
+  productId    String  @map("product_id")
+  batchId      String? @map("batch_id")
+  qtyReturned  Int     @map("qty_returned")
+  refundAmount Decimal @map("refund_amount") @db.Decimal(12, 2)
+
+  saleReturn SaleReturn @relation(fields: [returnId], references: [id])
+
+  @@map("sale_return_items")
+}
+
+// ==================== STOCK MOVEMENTS ====================
+
+model StockMovement {
+  id        String   @id @default(uuid())
+  branchId  String   @map("branch_id")
+  productId String   @map("product_id")
+  batchId   String?  @map("batch_id")
+  type      String
+  qtyChange Int      @map("qty_change")
+  refTable  String?  @map("ref_table")
+  refId     String?  @map("ref_id")
+  reason    String?
+  userId    String   @map("user_id")
+  createdAt DateTime @default(now()) @map("created_at")
+
+  branch  Branch        @relation(fields: [branchId], references: [id])
+  product Product       @relation(fields: [productId], references: [id])
+  batch   ProductBatch? @relation(fields: [batchId], references: [id])
+  user    User          @relation(fields: [userId], references: [id])
+
+  @@index([branchId, productId])
+  @@index([type])
+  @@index([createdAt])
+  @@index([refId, refTable])
+  @@map("stock_movements")
+}
+
+// ==================== STOCK TAKING ====================
+
+model StockTakeSession {
+  id          String    @id @default(uuid())
+  branchId    String    @map("branch_id")
+  initiatedBy String    @map("initiated_by")
+  status      String    @default("OPEN")
+  startedAt   DateTime  @default(now()) @map("started_at")
+  closedAt    DateTime? @map("closed_at")
+  notes       String?
+
+  branch Branch           @relation(fields: [branchId], references: [id])
+  user   User             @relation("InitiatedBy", fields: [initiatedBy], references: [id])
+  counts StockTakeCount[]
+
+  @@map("stock_take_sessions")
+}
+
+model StockTakeCount {
+  id          String    @id @default(uuid())
+  sessionId   String    @map("session_id")
+  productId   String    @map("product_id")
+  expectedQty Int       @default(0) @map("expected_qty")
+  countedQty  Int?      @map("counted_qty")
+  countedBy   String?   @map("counted_by")
+  countedAt   DateTime? @map("counted_at")
+
+  session StockTakeSession @relation(fields: [sessionId], references: [id])
+  product Product          @relation(fields: [productId], references: [id])
+  counter User?            @relation(fields: [countedBy], references: [id])
+
+  @@unique([sessionId, productId])
+  @@map("stock_take_counts")
+}
+
+// ==================== PURCHASING ====================
+
+model PurchaseReceipt {
+  id           String   @id @default(uuid())
+  receiptNo    String   @unique @map("receipt_no")
+  supplierId   String   @map("supplier_id")
+  branchId     String   @map("branch_id")
+  purchaseOrderId String? @map("purchase_order_id")
+  totalCost    Decimal  @default(0) @map("total_cost") @db.Decimal(12, 2)
+  receivedBy   String   @map("received_by")
+  receivedAt   DateTime @default(now()) @map("received_at")
+  notes        String?
+
+  supplier      Supplier            @relation(fields: [supplierId], references: [id])
+  receiver      User                @relation(fields: [receivedBy], references: [id])
+  purchaseOrder PurchaseOrder?      @relation(fields: [purchaseOrderId], references: [id])
+  items         PurchaseReceiptItem[]
+
+  @@index([branchId, receivedAt])
+  @@map("purchase_receipts")
+}
+
+model PurchaseReceiptItem {
+  id         String    @id @default(uuid())
+  receiptId  String    @map("receipt_id")
+  productId  String    @map("product_id")
+  batchNo    String    @map("batch_no")
+  qty        Int
+  costPrice  Decimal   @map("cost_price") @db.Decimal(12, 2)
+  expiryDate DateTime? @map("expiry_date")
+
+  receipt PurchaseReceipt @relation(fields: [receiptId], references: [id])
+
+  @@map("purchase_receipt_items")
+}
+
+// ==================== TRANSFERS ====================
+
+model Transfer {
+  id           String    @id @default(uuid())
+  transferNo   String    @unique @map("transfer_no")
+  fromBranchId String    @map("from_branch_id")
+  toBranchId   String    @map("to_branch_id")
+  status       String    @default("REQUESTED")
+  requestedBy  String    @map("requested_by")
+  approvedBy   String?   @map("approved_by")
+  approvedAt   DateTime? @map("approved_at")
+  shippedAt    DateTime? @map("shipped_at")
+  receivedAt   DateTime? @map("received_at")
+  notes        String?
+  createdAt    DateTime  @default(now()) @map("created_at")
+  updatedAt    DateTime  @updatedAt @map("updated_at")
+
+  fromBranch Branch         @relation("TransferFrom", fields: [fromBranchId], references: [id])
+  toBranch   Branch         @relation("TransferTo", fields: [toBranchId], references: [id])
+  items      TransferItem[]
+
+  @@index([fromBranchId, status])
+  @@index([toBranchId, status])
+  @@map("transfers")
+}
+
+model TransferItem {
+  id         String  @id @default(uuid())
+  transferId String  @map("transfer_id")
+  productId  String  @map("product_id")
+  batchId    String? @map("batch_id")
+  qty        Int
+  costPrice  Decimal @default(0) @map("cost_price") @db.Decimal(12, 2)
+
+  transfer Transfer @relation(fields: [transferId], references: [id])
+
+  @@map("transfer_items")
+}
+
+// ==================== REORDER RULES ====================
+
+model ReorderRule {
+  id           String  @id @default(uuid())
+  productId    String  @map("product_id")
+  branchId     String  @map("branch_id")
+  minStock     Int     @default(0) @map("min_stock")
+  reorderPoint Int     @default(0) @map("reorder_point")
+  reorderQty   Int     @default(0) @map("reorder_qty")
+  leadDays     Int     @default(7) @map("lead_days")
+  preferredSupplierId String? @map("preferred_supplier_id")
+
+  product  Product  @relation(fields: [productId], references: [id])
+  branch   Branch   @relation(fields: [branchId], references: [id])
+
+  @@unique([productId, branchId])
+  @@map("reorder_rules")
+}
+
+// ==================== AUDIT LOG ====================
+
+model AuditLog {
+  id        String   @id @default(uuid())
+  userId    String?  @map("user_id")
+  action    String
+  entity    String
+  entityId  String?  @map("entity_id")
+  metadata  Json?
+  ipAddress String?  @map("ip_address")
+  userAgent String?  @map("user_agent")
+  createdAt DateTime @default(now()) @map("created_at")
+
+  user User? @relation(fields: [userId], references: [id])
+
+  @@index([entity, entityId])
+  @@index([userId])
+  @@index([createdAt])
+  @@index([action])
+  @@map("audit_logs")
+}
+
+// ==================== DAY SESSIONS ====================
+
+model DaySession {
+  id           String    @id @default(uuid())
+  branchId     String    @map("branch_id")
+  businessDate String    @map("business_date")
+  status       String    @default("OPEN")
+  openedBy     String    @map("opened_by")
+  closedBy     String?   @map("closed_by")
+  openFloat    Decimal   @default(0) @map("open_float") @db.Decimal(12, 2)
+  closeFloat   Decimal?  @map("close_float") @db.Decimal(12, 2)
+  openedAt     DateTime  @default(now()) @map("opened_at")
+  closedAt     DateTime? @map("closed_at")
+  closeNotes   String?   @map("close_notes")
+  zReportData  Json?     @map("z_report_data")
+  reopenCount  Int       @default(0) @map("reopen_count")
+  reopenReason String?   @map("reopen_reason")
+  reopenedBy   String?   @map("reopened_by")
+  reopenedAt   DateTime? @map("reopened_at")
+
+  branch  Branch         @relation(fields: [branchId], references: [id])
+  opener  User           @relation("DayOpenedBy", fields: [openedBy], references: [id])
+  closer  User?          @relation("DayClosedBy", fields: [closedBy], references: [id])
+  shifts  ShiftSession[]
+
+  @@unique([branchId, businessDate])
+  @@index([branchId, status])
+  @@map("day_sessions")
+}
+
+model ShiftSession {
+  id              String    @id @default(uuid())
+  daySessionId    String    @map("day_session_id")
+  userId          String    @map("user_id")
+  openFloat       Decimal   @default(0) @map("open_float") @db.Decimal(12, 2)
+  closeFloat      Decimal?  @map("close_float") @db.Decimal(12, 2)
+  startedAt       DateTime  @default(now()) @map("started_at")
+  endedAt         DateTime? @map("ended_at")
+  status          String    @default("ACTIVE")
+  closeNotes      String?   @map("close_notes")
+  shiftReportData Json?     @map("shift_report_data")
+
+  daySession DaySession @relation(fields: [daySessionId], references: [id])
+  user       User       @relation("ShiftUser", fields: [userId], references: [id])
+
+  @@index([daySessionId])
+  @@index([userId])
+  @@map("shift_sessions")
+}
+
+// ==================== ANALYTICS — DATA PIPELINE LAYER ====================
+
+/// Pre-aggregated daily snapshot. Populated by the analytics pipeline worker
+/// after day close. Powers fast dashboard queries without scanning raw tables.
+model DailySalesSnapshot {
+  id               String   @id @default(uuid())
+  branchId         String   @map("branch_id")
+  date             String   // YYYY-MM-DD
+  transactionCount Int      @default(0) @map("transaction_count")
+  totalRevenue     Decimal  @default(0) @map("total_revenue") @db.Decimal(14, 2)
+  totalCost        Decimal  @default(0) @map("total_cost") @db.Decimal(14, 2)
+  totalProfit      Decimal  @default(0) @map("total_profit") @db.Decimal(14, 2)
+  totalTax         Decimal  @default(0) @map("total_tax") @db.Decimal(14, 2)
+  totalDiscount    Decimal  @default(0) @map("total_discount") @db.Decimal(14, 2)
+  cashSales        Decimal  @default(0) @map("cash_sales") @db.Decimal(14, 2)
+  cardSales        Decimal  @default(0) @map("card_sales") @db.Decimal(14, 2)
+  mobileSales      Decimal  @default(0) @map("mobile_sales") @db.Decimal(14, 2)
+  creditSales      Decimal  @default(0) @map("credit_sales") @db.Decimal(14, 2)
+  schemeAmount     Decimal  @default(0) @map("scheme_amount") @db.Decimal(14, 2)
+  avgTransaction   Decimal  @default(0) @map("avg_transaction") @db.Decimal(12, 2)
+  grossMargin      Decimal  @default(0) @map("gross_margin") @db.Decimal(6, 4)
+  paymentBreakdown Json?    @map("payment_breakdown")
+  hourlyBreakdown  Json?    @map("hourly_breakdown")
+  topProducts      Json?    @map("top_products")
+  computedAt       DateTime @default(now()) @map("computed_at")
+
+  branch Branch @relation(fields: [branchId], references: [id])
+
+  @@unique([branchId, date])
+  @@index([date])
+  @@index([branchId, date])
+  @@map("daily_sales_snapshots")
+}
+
+/// Per-product daily sales velocity. Powers the forecasting engine.
+model ProductVelocity {
+  id        String   @id @default(uuid())
+  productId String   @map("product_id")
+  branchId  String   @map("branch_id")
+  date      String   // YYYY-MM-DD
+  qtySold   Int      @default(0) @map("qty_sold")
+  revenue   Decimal  @default(0) @db.Decimal(12, 2)
+  cost      Decimal  @default(0) @db.Decimal(12, 2)
+  profit    Decimal  @default(0) @db.Decimal(12, 2)
+
+  product Product @relation(fields: [productId], references: [id])
+  branch  Branch  @relation(fields: [branchId], references: [id])
+
+  @@unique([productId, branchId, date])
+  @@index([productId, branchId, date])
+  @@index([branchId, date])
+  @@map("product_velocity")
+}
+
+/// ML demand forecasts per product, generated nightly by the forecast worker.
+/// Uses weighted moving average + seasonality + trend.
+model ProductForecast {
+  id                  String   @id @default(uuid())
+  productId           String   @map("product_id")
+  branchId            String   @map("branch_id")
+  forecastDate        String   @map("forecast_date")       // YYYY-MM-DD the forecast covers
+  generatedAt         DateTime @default(now()) @map("generated_at")
+  avgDailyDemand      Decimal  @default(0) @map("avg_daily_demand") @db.Decimal(10, 4)
+  forecast7d          Decimal  @default(0) @map("forecast_7d") @db.Decimal(10, 2)  // 7-day demand projection
+  forecast30d         Decimal  @default(0) @map("forecast_30d") @db.Decimal(10, 2) // 30-day demand projection
+  trendFactor         Decimal  @default(1) @map("trend_factor") @db.Decimal(6, 4)  // >1 = growing, <1 = shrinking
+  seasonalityWeekday  Json?    @map("seasonality_weekday") // [mon, tue, wed, thu, fri, sat, sun] factors
+  confidence          Decimal  @default(0) @map("confidence") @db.Decimal(4, 3)    // 0-1
+  safetyStock         Int      @default(0) @map("safety_stock")
+  reorderPoint        Int      @default(0) @map("reorder_point")
+  suggestedOrderQty   Int      @default(0) @map("suggested_order_qty")
+  daysUntilStockout   Int?     @map("days_until_stockout")
+  currentStock        Int      @default(0) @map("current_stock")
+  lookbackDays        Int      @default(30) @map("lookback_days")
+
+  product Product @relation(fields: [productId], references: [id])
+
+  @@unique([productId, branchId, forecastDate])
+  @@index([productId, branchId])
+  @@index([forecastDate])
+  @@map("product_forecasts")
+}
+
+/// Smart reorder alerts generated by the stock intelligence engine.
+/// Survives across sessions until dismissed or auto-resolved.
+model SmartReorderAlert {
+  id                String    @id @default(uuid())
+  branchId          String    @map("branch_id")
+  productId         String    @map("product_id")
+  supplierId        String?   @map("supplier_id")
+  urgency           String    // CRITICAL, HIGH, MEDIUM, LOW
+  currentStock      Int       @map("current_stock")
+  daysUntilStockout Int?      @map("days_until_stockout")
+  suggestedQty      Int       @map("suggested_qty")
+  estimatedCost     Decimal   @default(0) @map("estimated_cost") @db.Decimal(12, 2)
+  reasoning         String?
+  dismissed         Boolean   @default(false)
+  dismissedAt       DateTime? @map("dismissed_at")
+  dismissedBy       String?   @map("dismissed_by")
+  resolvedAt        DateTime? @map("resolved_at")
+  generatedAt       DateTime  @default(now()) @map("generated_at")
+
+  branch   Branch   @relation(fields: [branchId], references: [id])
+  product  Product  @relation(fields: [productId], references: [id])
+  supplier Supplier? @relation(fields: [supplierId], references: [id])
+
+  @@index([branchId, urgency, dismissed])
+  @@index([productId, branchId])
+  @@map("smart_reorder_alerts")
+}
+
+/// Sequence counter table — used for atomic receipt number generation.
+model SequenceCounter {
+  id        String @id
+  prefix    String
+  date      String // YYYY-MM-DD
+  lastValue Int    @default(0) @map("last_value")
+
+  @@unique([prefix, date])
+  @@map("sequence_counters")
+}
+
+/// Backup audit log — records every backup run with outcome.
+model BackupLog {
+  id          String   @id @default(uuid())
+  filename    String
+  sizeBytes   BigInt?  @map("size_bytes")
+  status      String   // SUCCESS, FAILED
+  errorMsg    String?  @map("error_msg")
+  durationMs  Int?     @map("duration_ms")
+  createdAt   DateTime @default(now()) @map("created_at")
+
+  @@index([createdAt])
+  @@map("backup_logs")
+}
